@@ -2,7 +2,8 @@ FROM node:22-alpine
 
 ENV NODE_ENV=production \
     PORT=8002 \
-    DATA_DIR=/data
+    DATA_DIR=/data \
+    AUTODOCK_MESH_IDENTITY=/data/autodock-mesh.json
 
 # ffmpeg: Instagram videos (question + music)
 RUN apk add --no-cache ffmpeg
@@ -10,7 +11,7 @@ RUN apk add --no-cache ffmpeg
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
-COPY server.js config.js notifications.js email-templates.js stats.js ads.js print.js seo.js themes.js turnstile.js moderation.js instagram.js music.js fallback-jokes.json ./
+COPY server.js config.js notifications.js email-templates.js stats.js ads.js print.js seo.js themes.js turnstile.js moderation.js instagram.js music.js autodock_mesh.js autodock_actions.js fallback-jokes.json ./
 COPY public ./public
 COPY fonts ./fonts
 

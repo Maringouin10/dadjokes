@@ -1056,11 +1056,8 @@ ${tracks.length ? `<ul class="tracks">${rows}</ul>` : '<p><b>Aucune musique pour
       if (pathname === '/admin/etiquettes') return html(res, 200, labelsPage());
     }
     if (pathname === '/admin/qr/new' && req.method === 'POST') {
-      const name = (new URLSearchParams(await readBody(req)).get('name') || '').trim().slice(0, 60);
-      if (!name) return reply(res, 303, '', 'text/plain', { ...ADMIN_HEADERS, Location: '/admin/qr' });
-      const slug = newCode();
-      data.campaigns[slug] = { name, createdAt: new Date().toISOString() };
-      scheduleSave();
+      const slug = createCampaign(new URLSearchParams(await readBody(req)).get('name'));
+      if (!slug) return reply(res, 303, '', 'text/plain', { ...ADMIN_HEADERS, Location: '/admin/qr' });
       return reply(res, 303, '', 'text/plain', { ...ADMIN_HEADERS, Location: `/admin/qr/${encodeURIComponent(slug)}` });
     }
     const qrMatch = /^\/admin\/qr\/([a-z0-9-]+)(\/delete|\/rename|\/lot)?$/.exec(pathname);
@@ -1139,13 +1136,77 @@ ${tracks.length ? `<ul class="tracks">${rows}</ul>` : '<p><b>Aucune musique pour
     return false;
   }
 
+  // A QR code for one place (school…): its scans are counted apart. Returns its code, or null.
+  function createCampaign(rawName) {
+    const name = String(rawName || '').trim().slice(0, 60);
+    if (!name) return null;
+    const slug = newCode();
+    data.campaigns[slug] = { name, createdAt: new Date().toISOString() };
+    scheduleSave();
+    return slug;
+  }
+
+  // QR codes per place (lots added to their place), with their scans over the last `days` days.
+  function campaigns(days = 30) {
+    const keys = lastDays(days);
+    return Object.entries(data.campaigns).filter(([, c]) => !c.parent).map(([slug, c]) => {
+      const pick = groupPick(slug);
+      const sum = keys.reduce((acc, k) => {
+        const g = pick(data.days[k]);
+        acc.views += g.views;
+        acc.uniques += g.uniques;
+        return acc;
+      }, { views: 0, uniques: 0 });
+      return {
+        code: slug,
+        name: c.name,
+        url: campaignUrl(slug),
+        lots: lotsOf(slug).length,
+        labels: copiesOf(slug),
+        createdAt: c.createdAt,
+        scans: sum.views,
+        uniques: sum.uniques,
+      };
+    }).sort((a, b) => b.scans - a.scans);
+  }
+
+  // Human visits over the last `days` days (same counting as /admin), small enough for an API.
+  function summary(days = 7) {
+    today();
+    const keys = lastDays(days);
+    const list = keys.map((k) => ({ date: k, ...emptyDay(), ...data.days[k] }));
+    const merge = (field) => {
+      const out = {};
+      for (const d of list) for (const [k, n] of Object.entries(d[field] || {})) out[k] = (out[k] || 0) + n;
+      return Object.fromEntries(Object.entries(out).sort((x, y) => y[1] - x[1]).slice(0, 10));
+    };
+    const sum = (f) => list.reduce((n, d) => n + (d[f] || 0), 0);
+    return {
+      days,
+      timeZone: config.TIME_ZONE,
+      totals: { views: sum('views'), uniques: sum('uniques'), unverified: sum('others'), bots: sum('bots') },
+      perDay: list.map((d) => ({ date: d.date, views: d.views, uniques: d.uniques })),
+      origins: merge('origins'),
+      countries: merge('countries'),
+      devices: merge('devices'),
+      sources: merge('sources'),
+      installedApps: Object.keys(data.installs || {}).length,
+    };
+  }
+
+  // Today's counters (for the AutoDock state).
+  function todayCounts() {
+    const d = { ...emptyDay(), ...data.days[dayKey()] };
+    return { views: d.views, uniques: d.uniques };
+  }
+
   function diagnose() {
     if (!config.ADMIN_PASSWORD) return '/admin désactivé : ADMIN_PASSWORD vide';
     if (config.ADMIN_PASSWORD.length < 10) return '/admin actif, mais ADMIN_PASSWORD est court (10 caractères minimum conseillés)';
     return `/admin actif · QR vers ${config.QR_URL}`;
   }
 
-  return { handle, diagnose };
+  return { handle, diagnose, createCampaign, campaigns, summary, todayCounts };
 }
 
 module.exports = { createStats };

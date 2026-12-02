@@ -10,7 +10,7 @@ const config = require('./config');
 const MAX_PENDING = 500;
 
 // Label requests from the people who stick labels around: how many, and their locker number.
-function createAds({ dataDir }) {
+function createAds({ dataDir, onEvent = () => {} }) {
   const file = path.join(dataDir, 'label-requests.json');
   let requests = [];
   try {
@@ -52,19 +52,31 @@ function createAds({ dataDir }) {
     });
     await save();
     console.log(`[ads] ${quantity} étiquette(s) pour le casier ${locker}`);
+    const request = requests[requests.length - 1];
+    onEvent('labels.requested', { id: request.id, locker, quantity, name: request.name, note: request.note });
     return null;
   }
 
   async function markDelivered(id, delivered) {
     const request = requests.find((r) => r.id === id);
-    if (!request) return;
+    if (!request) return null;
     request.deliveredAt = delivered ? new Date().toISOString() : null;
     await save();
+    return request;
   }
 
   async function remove(id) {
+    const before = requests.length;
     requests = requests.filter((r) => r.id !== id);
     await save();
+    return requests.length !== before;
+  }
+
+  // Oldest pending first, then (optionally) the delivered ones, newest first.
+  function list({ includeDelivered = false } = {}) {
+    const open = pending().sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    if (!includeDelivered) return open;
+    return [...open, ...requests.filter((r) => r.deliveredAt).sort((a, b) => b.deliveredAt.localeCompare(a.deliveredAt))];
   }
 
   // ---------- Public page /ads ----------
@@ -165,7 +177,11 @@ ${done.length ? `<details><summary>Livrées récemment</summary><table class="ro
     if (action === 'delete') await remove(id);
   }
 
-  return { handle, adminHtml, handleAdmin, pendingCount: () => pending().length };
+  return {
+    handle, adminHtml, handleAdmin, list, markDelivered, remove,
+    pendingCount: () => pending().length,
+    pendingLabels: () => pending().reduce((n, r) => n + r.quantity, 0),
+  };
 }
 
 module.exports = { createAds };

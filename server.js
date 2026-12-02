@@ -17,6 +17,7 @@ const moderation = require('./moderation');
 const { createSeo } = require('./seo');
 const { createInstagram } = require('./instagram');
 const { createMusic } = require('./music');
+const { createAutodockMesh } = require('./autodock_actions');
 const crypto = require('node:crypto');
 
 const PORT = Number(process.env.PORT) || 8002;
@@ -234,6 +235,26 @@ async function getTodayJoke() {
   return { dayKey, joke: store.days[dayKey] };
 }
 
+// Today's (or a past) joke as plain data: used by the API and AutoDock Connect.
+function jokeSummary(dayKey, joke) {
+  if (!joke) return null;
+  const [setup, ...rest] = joke.text.split('\n');
+  const punchline = rest.join('\n').trim() || null;
+  return {
+    date: dayKey,
+    id: joke.id,
+    joke: joke.text,
+    setup: punchline ? setup : null,
+    punchline,
+    source: joke.source,
+    fallback: Boolean(joke.fallback),
+    unavailable: Boolean(joke.unavailable),
+    moderated: Boolean(joke.moderated),
+    reports: joke.reports?.length || 0,
+    rating: joke.ratings?.count ? { average: Math.round((joke.ratings.sum / joke.ratings.count) * 10) / 10, count: joke.ratings.count } : null,
+  };
+}
+
 // Sends push notifications and e-mails once per joke period.
 async function notifyNewJoke() {
   const { dayKey, joke } = await getTodayJoke();
@@ -245,6 +266,8 @@ async function notifyNewJoke() {
   }
   await saveStore().catch((err) => console.error('[store] save failed:', err.message));
   console.log(`[notify] ${dayKey}`);
+  mesh.emit('joke.changed', { date: dayKey, ...jokeSummary(dayKey, joke) });
+  mesh.refreshState();
   // Instagram runs on its own: a failure there never blocks the push / e-mails (and the reverse).
   instagram.postDaily().catch(() => { /* logged and retried by instagram.js */ });
   await notifier.notifyAll(joke, dayKey);
@@ -400,21 +423,31 @@ async function handleReport(req, res) {
   joke.reports.push({ device, network, at: new Date().toISOString() });
   let outcome = 'reported';
   if (joke.reports.length >= config.REPORT_THRESHOLD) {
-    store.banned = [...new Set([...(store.banned || []), joke.id])];
     const shownFor = Date.now() - Date.parse(joke.fetchedAt);
-    if (shownFor < config.REPORT_REPLACE_HOURS * 3600e3) {
-      const fresh = await pickNewJoke(dayKey);
-      store.days[dayKey] = { ...fresh, fetchedAt: new Date().toISOString(), replaces: joke.id };
-      outcome = 'replaced';
-      console.log(`[report] ${dayKey}: ${joke.id} retirée après ${joke.reports.length} signalements, remplacée par ${fresh.id}`);
-    } else {
-      joke.unavailable = true;
-      outcome = 'removed';
-      console.log(`[report] ${dayKey}: ${joke.id} retirée après ${joke.reports.length} signalements (non disponible)`);
-    }
+    outcome = await takeDownJoke(dayKey, joke, shownFor < config.REPORT_REPLACE_HOURS * 3600e3, `${joke.reports.length} signalements`);
+  } else {
+    mesh.emit('joke.reported', { date: dayKey, id: joke.id, reports: joke.reports.length, threshold: config.REPORT_THRESHOLD });
   }
   await saveStore().catch((err) => console.error('[store] save failed:', err.message));
+  mesh.refreshState();
   return sendJson(res, 200, { ok: true, outcome });
+}
+
+// Removes a joke of the day for good (never picked again). replace: a new joke takes its place
+// right away; otherwise the day shows « non disponible » until the next change. The caller saves.
+async function takeDownJoke(dayKey, joke, replace, reason) {
+  store.banned = [...new Set([...(store.banned || []), joke.id])];
+  if (replace) {
+    const fresh = await pickNewJoke(dayKey);
+    store.days[dayKey] = { ...fresh, fetchedAt: new Date().toISOString(), replaces: joke.id };
+    console.log(`[report] ${dayKey}: ${joke.id} retirée (${reason}), remplacée par ${fresh.id}`);
+    mesh.emit('joke.replaced', { date: dayKey, removed: joke.id, by: fresh.id, reason });
+    return 'replaced';
+  }
+  joke.unavailable = true;
+  console.log(`[report] ${dayKey}: ${joke.id} retirée (${reason}, non disponible)`);
+  mesh.emit('joke.removed', { date: dayKey, id: joke.id, reason });
+  return 'removed';
 }
 
 // ---------- Ratings (how funny, out of 10) ----------
@@ -440,6 +473,7 @@ async function handleRate(req, res) {
     joke.ratings.count += 1;
     joke.ratings.dist[score - 1] += 1;
     await saveStore().catch((err) => console.error('[store] save failed:', err.message));
+    mesh.refreshState();
   }
   return sendJson(res, 200, { ok: true, average: joke.ratings.sum / joke.ratings.count, count: joke.ratings.count });
 }
@@ -726,8 +760,9 @@ const instagram = createInstagram({
   music,
   getCurrentJoke: () => getTodayJoke().then(({ dayKey, joke }) => ({ key: dayKey, joke })),
   periodStart: () => jokePeriod().start,
+  onEvent: (name, data) => { mesh.emit(name, data); mesh.refreshState(); },
 });
-const ads = createAds({ dataDir: DATA_DIR });
+const ads = createAds({ dataDir: DATA_DIR, onEvent: (name, data) => { mesh.emit(name, data); mesh.refreshState(); } });
 const stats = createStats({
   dataDir: DATA_DIR,
   ads,
@@ -737,10 +772,44 @@ const stats = createStats({
   getJokes: () => store.days,
 });
 console.log(`[stats] ${stats.diagnose()}`);
-// Settings changed in /admin: the joke change time may have moved.
+const mesh = createAutodockMesh({
+  dataDir: DATA_DIR,
+  config,
+  moderation,
+  notifier,
+  instagram,
+  music,
+  ads,
+  stats,
+  jokes: {
+    today: async () => { const { dayKey, joke } = await getTodayJoke(); return jokeSummary(dayKey, joke); },
+    current: () => { const { key } = jokePeriod(); return jokeSummary(key, store.days[key]); },
+    period: () => { const { key, next } = jokePeriod(); return { date: key, nextChangeAt: next.toISOString() }; },
+    history: (days) => {
+      const { key } = jokePeriod();
+      const [y, m, d] = key.split('-').map(Number);
+      const oldest = new Date(Date.UTC(y, m - 1, d - days)).toISOString().slice(0, 10);
+      return Object.entries(store.days)
+        .filter(([day, joke]) => day < key && day >= oldest && joke.lang === 'fr')
+        .sort(([a], [b]) => (a < b ? 1 : -1))
+        .map(([day, joke]) => ({ ...jokeSummary(day, joke), url: joke.unavailable ? null : seo.permalink(day, joke.text) }));
+    },
+    takeDown: async (replace, reason) => {
+      const { dayKey, joke } = await getTodayJoke();
+      if (joke.unavailable) throw new Error('la blague du jour est déjà retirée');
+      const outcome = await takeDownJoke(dayKey, joke, replace, reason);
+      await saveStore().catch((err) => console.error('[store] save failed:', err.message));
+      mesh.refreshState();
+      return { outcome, removed: joke.id, today: jokeSummary(dayKey, store.days[dayKey]) };
+    },
+  },
+});
+// Settings changed in /admin (or through AutoDock Connect): the joke change time may have moved.
 config.onChange((keys) => {
-  console.log(`[config] modifié depuis /admin : ${keys.join(', ')}`);
+  console.log(`[config] modifié : ${keys.join(', ')}`);
   if (keys.includes('TIME_ZONE') || keys.includes('CHANGE_HOUR')) scheduleRefresh();
+  mesh.emit('settings.changed', { keys });
+  mesh.refreshState();
 });
 // First start: nothing to catch up on. After downtime across a change: send the missed one.
 if (!store.notified) store.notified = jokePeriod().key;
@@ -752,7 +821,11 @@ server.listen(PORT, () => console.log(`Dad Jokes listening on :${PORT}`));
 notifier.diagnose().then((lines) => console.log(['[config] Notifications :', ...lines].join('\n')));
 instagram.diagnose().then((lines) => console.log(['[config] Instagram :', ...lines].join('\n')));
 moderation.diagnose().then((line) => console.log(`[config] Blagues : ${line}`));
+// AutoDock Connect: in the background, never blocks the site (even if the hub is unreachable).
+mesh.start();
+// Visits and subscriptions do not report each change: the state is refreshed every minute.
+setInterval(() => mesh.refreshState(), 60e3).unref();
 
 for (const signal of ['SIGINT', 'SIGTERM']) {
-  process.on(signal, () => server.close(() => process.exit(0)));
+  process.on(signal, () => { mesh.stop(); server.close(() => process.exit(0)); });
 }

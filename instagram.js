@@ -23,7 +23,7 @@ const CATCH_UP_HOURS = 6; // after downtime, a missed post is still made within 
 const RETRY_MINUTES = [5, 15, 30, 60, 120];
 const REFRESH_DAYS = 7;
 
-function createInstagram({ dataDir, getCurrentJoke, periodStart, music }) {
+function createInstagram({ dataDir, getCurrentJoke, periodStart, music, onEvent = () => {} }) {
   const file = path.join(dataDir, 'instagram.json');
   let state = { posts: {}, stories: {}, music: {}, token: null };
   try {
@@ -259,10 +259,13 @@ function createInstagram({ dataDir, getCurrentJoke, periodStart, music }) {
       return publish(key, joke, force);
     })();
     try {
-      return await running;
+      const result = await running;
+      if (!result.skipped) onEvent('instagram.posted', { date: jokeKey(result), permalink: result.permalink || null, story: Boolean(result.story) });
+      return result;
     } catch (err) {
       state.lastError = { at: new Date().toISOString(), message: err.message };
       await save();
+      onEvent('instagram.failed', { error: err.message, attempt });
       const wait = RETRY_MINUTES[attempt];
       // Auth errors (190) will not fix themselves: no retry.
       if (!force && wait && err.code !== 190) {
@@ -308,7 +311,22 @@ function createInstagram({ dataDir, getCurrentJoke, periodStart, music }) {
     return lines;
   }
 
-  return { enabled, postDaily, image, caption, diagnose, refreshToken };
+  // Short status (no secret): last post, last story, last error.
+  function status() {
+    const lastPost = Object.keys(state.posts).sort().pop();
+    const lastStory = Object.keys(state.stories).sort().pop();
+    return {
+      enabled: enabled(),
+      story: storyEnabled(),
+      lastPost: lastPost ? { date: lastPost, permalink: state.posts[lastPost].permalink || null, music: state.posts[lastPost].music || null, at: state.posts[lastPost].at } : null,
+      lastStory: lastStory ? { date: lastStory, at: state.stories[lastStory].at } : null,
+      lastError: state.lastError || null,
+      posting: Boolean(running),
+    };
+  }
+  const jokeKey = (post) => Object.keys(state.posts).find((k) => state.posts[k] === post || state.posts[k]?.mediaId === post?.mediaId) || null;
+
+  return { enabled, postDaily, image, caption, diagnose, refreshToken, status };
 }
 
 module.exports = { createInstagram };

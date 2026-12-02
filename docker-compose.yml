@@ -10,6 +10,11 @@ services:
     env_file:
       - path: .env
         required: false
+    environment:
+      # AutoDock Connect : hub du mesh (via Tailscale) ; l'identité du node reste dans le volume /data
+      AUTODOCK_MESH_URL: ${AUTODOCK_MESH_URL:-ws://100.74.71.105:7300/ws}
+      AUTODOCK_MESH_IDENTITY: /data/autodock-mesh.json
+      AUTODOCK_MESH_ENABLED: ${AUTODOCK_MESH_ENABLED:-true}
     restart: unless-stopped
 
 volumes:

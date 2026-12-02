@@ -34,7 +34,7 @@ Optional, better French jokes:
 BLAGUES_API_TOKEN=your_token docker compose up -d --build
 ```
 
-Without Docker: `node server.js` (Node 20+, no dependencies).
+Without Docker: `node server.js` (Node 20+; Node 22+ for AutoDock Connect).
 
 ## Search engines and sharing (SEO)
 
@@ -212,3 +212,50 @@ number; the request shows up in `/admin`. Stored in `/data/label-requests.json`.
   "nextChangeAt": "2026-10-21T04:00:00.000Z"
 }
 ```
+
+## AutoDock Connect
+
+The site joins the **AutoDock Connect** mesh as an *emitter*: it opens an outgoing WebSocket to the hub
+(no port to open) and exposes its actions, its state and its events, so the hub UI or Claude (through MCP)
+can run it without opening `/admin`. The client (`autodock_mesh.js`, protocol v1) uses Node's built-in
+WebSocket (Node 22+, no dependency); the actions are in `autodock_actions.js` and call the same code as
+the site and `/admin`.
+
+| Variable | Default | |
+| --- | --- | --- |
+| `AUTODOCK_MESH_URL` | `ws://100.74.71.105:7300/ws` | Hub address (reachable through Tailscale) |
+| `AUTODOCK_MESH_ENABLED` | `true` | `false` = no connection to the hub |
+| `AUTODOCK_MESH_IDENTITY` | `<DATA_DIR>/autodock-mesh.json` (`/data/…` in Docker) | Node identity (`id` + `secret`), made on first start |
+
+- On first start the node (`dadjokes-xxxxxx`) shows up in the hub UI with an « Add to mesh » pop-up: approve it.
+  Keep the identity file (it is in the `/data` volume): if it is lost, the site comes back as a new node to approve.
+  The secret is never logged.
+- It runs in the background and never blocks the site: if the hub is unreachable it retries (1 s → 30 s, with
+  jitter); if the hub rejects the node or its secret, it waits 5 minutes between tries. Logs start with `[autodock-mesh]`.
+- In Docker the container reaches the hub's Tailscale address through the host (Tailscale must run on the host).
+
+**Actions** (destructive or public ones need `confirm: true`):
+
+| Action | Params | What it does |
+| --- | --- | --- |
+| `get_today_joke` | — | Today's joke (setup, punchline, source, reports, rating) and the next change time |
+| `get_joke_history` | `days` (1–400, default 7) | Previous jokes with rating, reports and permanent link |
+| `take_down_today_joke` | `confirm`, `replace` (default true), `reason` | Removes today's joke for good, replaced by a new one (or « non disponible ») |
+| `post_instagram_now` | `confirm` | Posts today's question on Instagram now (« Publier maintenant » button) |
+| `get_instagram_status` | — | Last post / story, last error, music tracks |
+| `get_visit_stats` | `days` (1–365, default 7) | Human visits: totals, per day, origins, countries, devices, sources |
+| `list_qr_codes` | `days` (default 30) | QR codes per place with their scans |
+| `create_qr_code` | `name` | New QR code for a place; returns its code and URL |
+| `list_label_requests` | `include_delivered` | Label requests from `/ads` |
+| `set_label_request_delivered` | `id`, `delivered` (default true) | « Livré » / « Annuler » button |
+| `delete_label_request` | `id`, `confirm` | Deletes a label request |
+| `get_settings` | `group` | Settings of `/admin → Réglages` (secret ones only say whether they are set) |
+| `update_settings` | `settings` (`{KEY: value or null}`) | Changes settings like `/admin` (secret ones cannot be changed here) |
+| `run_diagnostics` | — | Startup report: push, e-mail, Groq, Instagram, `/admin` |
+
+**State** (sent at connection and on each change, ~2/s at most, refreshed every minute): today's joke (date, id,
+setup, source, reports, rating), next change, push/e-mail subscribers, today's visits, pending label requests,
+Instagram status.
+
+**Events**: `joke.changed` (new joke at noon), `joke.reported`, `joke.replaced`, `joke.removed`,
+`instagram.posted`, `instagram.failed`, `labels.requested`, `settings.changed`.

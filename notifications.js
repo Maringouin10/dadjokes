@@ -327,6 +327,11 @@ function createNotifier({ dataDir, getCurrentJoke }) {
 
   return {
     publicKey: vapid.publicKey,
+    counts: () => ({
+      push: subs.push.length,
+      emails: subs.emails.filter((s) => s.confirmed).length,
+      emailsPending: subs.emails.filter((s) => !s.confirmed).length,
+    }),
     get emailEnabled() { return emailEnabled(); },
     addPush,
     removePush,
