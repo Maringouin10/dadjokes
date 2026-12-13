@@ -219,6 +219,33 @@ async function pickNewJoke(dayKey) {
   };
 }
 
+// For /admin: how many jokes each source still has (not shown, not refused, passing the word filter).
+async function sourceStats() {
+  const ids = Object.values(store.days).map((j) => j.id);
+  const rejected = store.rejected || [];
+  const banned = store.banned || [];
+  const count = (list, prefix) => list.filter((id) => id?.startsWith(`${prefix}:`)).length;
+  const rows = [];
+  for (const src of [quebecJokes.stuneJoke, quebecJokes.conneriesQc]) {
+    const row = { name: src.label, url: src.pageUrl, shown: count(ids, src.name), refused: count(rejected, src.name) + count(banned, src.name) };
+    try {
+      const all = await src.list(USER_AGENT);
+      const ok = all.filter((j) => acceptable(j.text));
+      row.total = all.length;
+      row.filtered = all.length - ok.length;
+      row.remaining = ok.filter((j) => !ids.includes(j.id) && !rejected.includes(j.id) && !banned.includes(j.id)).length;
+    } catch (err) {
+      row.error = err.message;
+    }
+    rows.push(row);
+  }
+  rows.push({ name: 'Blagues API', url: 'https://www.blagues-api.fr', shown: count(ids, 'blagues-api'), refused: count(rejected, 'blagues-api') + count(banned, 'blagues-api'), unlimited: true, off: !config.BLAGUES_API_TOKEN });
+  rows.push({ name: 'JokeAPI', url: 'https://jokeapi.dev', shown: count(ids, 'jokeapi-fr'), refused: count(rejected, 'jokeapi-fr') + count(banned, 'jokeapi-fr'), unlimited: true });
+  const fallbackBanned = count(banned, 'fallback');
+  rows.push({ name: 'Collection locale', url: null, total: FALLBACK_JOKES.length, shown: count(ids, 'fallback'), refused: fallbackBanned, filtered: 0, remaining: FALLBACK_JOKES.length - fallbackBanned, cycles: true });
+  return rows;
+}
+
 let pending = null;
 
 async function getTodayJoke() {
@@ -775,6 +802,7 @@ const stats = createStats({
   music,
   diagnose: async () => [...await notifier.diagnose(), ...await instagram.diagnose()],
   getJokes: () => store.days,
+  getSourceStats: sourceStats,
 });
 console.log(`[stats] ${stats.diagnose()}`);
 const mesh = createAutodockMesh({

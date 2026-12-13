@@ -79,6 +79,10 @@ function sourceFn(name, label, url, pageUrl, parse) {
     return { id: `${name}:${hashId(text)}`, text, source: label, sourceUrl: pageUrl };
   };
   Object.defineProperty(fn, 'name', { value: name });
+  fn.label = label;
+  fn.pageUrl = pageUrl;
+  // Every joke of the page with its id (for the admin stats).
+  fn.list = async (userAgent) => (await cached(url, userAgent, parse)).map((text) => ({ id: `${name}:${hashId(text)}`, text }));
   return fn;
 }
 

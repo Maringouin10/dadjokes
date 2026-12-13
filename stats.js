@@ -92,7 +92,7 @@ function countryName(code) {
   }
 }
 
-function createStats({ dataDir, ads, instagram, music, diagnose: diagnoseNotifications, getJokes = () => ({}) }) {
+function createStats({ dataDir, ads, instagram, music, diagnose: diagnoseNotifications, getJokes = () => ({}), getSourceStats = async () => [] }) {
   const file = path.join(dataDir, 'stats.json');
   let data = { salt: crypto.randomBytes(16).toString('hex'), days: {}, hashes: {}, installs: {}, campaigns: {} };
   try {
@@ -800,7 +800,23 @@ ${lotsCard}
 
   // ---------- Jokes ----------
 
-  function jokesPage() {
+  async function sourcesCard() {
+    let rows;
+    try { rows = await getSourceStats(); } catch (err) { return `<div class="card"><h2>Blagues restantes par source</h2><p class="empty">${escapeHtml(err.message)}</p></div>`; }
+    const fmt = (n) => (n ?? 0).toLocaleString('fr-FR');
+    const body = rows.map((r) => {
+      const name = r.url ? `<a href="${escapeHtml(r.url)}" target="_blank" rel="noopener">${escapeHtml(r.name)}</a>` : escapeHtml(r.name);
+      let left;
+      if (r.error) left = `<span class="pill warn" title="${escapeHtml(r.error)}">page inaccessible</span>`;
+      else if (r.unlimited) left = r.off ? '<span class="faint">désactivée (pas de clé)</span>' : '<span class="faint">au hasard, total inconnu</span>';
+      else if (r.cycles) left = `<b>${fmt(r.remaining)}</b><small>en boucle, quand tout le reste échoue</small>`;
+      else left = `<b${r.remaining ? '' : ' style="color:var(--bad,#c33)"'}>${fmt(r.remaining)}</b><small>sur ${fmt(r.total)}${r.filtered ? ` · ${fmt(r.filtered)} bloquée${r.filtered > 1 ? 's' : ''} par le filtre de mots` : ''}</small>`;
+      return `<tr><td>${name}<small class="faint" style="display:block">${fmt(r.shown)} montrée${r.shown > 1 ? 's' : ''}${r.refused ? ` · ${fmt(r.refused)} refusée${r.refused > 1 ? 's' : ''} (Groq ou signalements)` : ''}</small></td><td class="n">${left}</td></tr>`;
+    }).join('');
+    return `<div class="card"><h2>Blagues restantes par source <small>dans l’ordre où elles sont essayées</small></h2><table class="rows">${body}</table></div>`;
+  }
+
+  async function jokesPage() {
     const days = Object.entries(getJokes()).sort(([a], [b]) => (a < b ? 1 : -1));
     const [currentKey, current] = days[0] || [];
     const avg = (j) => (j?.ratings?.count ? j.ratings.sum / j.ratings.count : null);
@@ -831,6 +847,7 @@ ${j.unavailable ? ' <span class="pill warn">retirée</span>' : ''}${a !== null ?
     }).join('');
     return page('Blagues', 'jokes', `${head('Blagues', `Une nouvelle ${escapeHtml(config.SCHEDULE_TEXT)} · historique et notes sur 10`)}
 ${todayCard}
+${await sourcesCard()}
 <div class="card"><h2>Blagues précédentes <small>30 dernières</small></h2>${rows ? `<table class="rows">${rows}</table>` : '<p class="empty">Pas encore d’historique.</p>'}</div>`);
   }
 
@@ -1051,7 +1068,7 @@ ${tracks.length ? `<ul class="tracks">${rows}</ul>` : '<p><b>Aucune musique pour
       return reply(res, 303, '', 'text/plain', { ...ADMIN_HEADERS, Location: '/admin/etiquettes' });
     }
     if (req.method === 'GET' || req.method === 'HEAD') {
-      if (pathname === '/admin/blagues') return html(res, 200, jokesPage());
+      if (pathname === '/admin/blagues') return html(res, 200, await jokesPage());
       if (pathname === '/admin/qr') return html(res, 200, qrPage());
       if (pathname === '/admin/etiquettes') return html(res, 200, labelsPage());
     }
