@@ -40,6 +40,7 @@ const USER_AGENT = 'DadJokes daily (https://github.com/maringouin10/dadjokes)';
 
 // Last-resort jokes, used only when every public API is unreachable.
 const FALLBACK_JOKES = require('./fallback-jokes.json');
+const quebecJokes = require('./quebec-jokes');
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -147,7 +148,10 @@ function acceptable(text) {
   return text && text.length <= 400 && !BLOCKLIST.test(text.normalize('NFC'));
 }
 
+// In order: Quebec jokes first (StuneJoke has the most, ConneriesQc is its fallback), then the French APIs.
 const SOURCES = [
+  quebecJokes.stuneJoke,
+  quebecJokes.conneriesQc,
   async function blaguesApi() {
     // Optional: free token from https://www.blagues-api.fr (best French source).
     if (!config.BLAGUES_API_TOKEN) throw new Error('no BLAGUES_API_TOKEN');
@@ -179,10 +183,11 @@ const SOURCES = [
 
 async function pickNewJoke(dayKey) {
   const seen = seenIds();
+  const isNew = (id) => !seen.has(id) && !(store.rejected || []).includes(id);
   for (const source of SOURCES) {
     for (let attempt = 0; attempt < 10; attempt++) {
       try {
-        const joke = await source();
+        const joke = await source({ userAgent: USER_AGENT, isNew });
         if (!acceptable(joke.text) || seen.has(joke.id) || (store.rejected || []).includes(joke.id)) continue;
         const check = await moderation.moderate(joke.text);
         if (check.ok === false) {
